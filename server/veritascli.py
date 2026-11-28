@@ -89,7 +89,6 @@ elif args.mode == "run":
     UPDATE_INTERVAL = 15
     CONFIDENCE_THRESHOLD = 0.4
     PEDESTRIAN_LANE_CONFIDENCE = 0.4
-    PEDESTRIAN_RESTRICTED_CONFIDENCE = 0.7
 
     # IMPORTANT: Change this to the exact class name in your YOLO model.
     LICENSE_PLATE_CLASS = "Plate"
@@ -292,17 +291,14 @@ elif args.mode == "run":
                         continue
 
                     if camera_type == "TOPDOWN" and class_name == "Pedestrian":
-                        in_restricted_zone = any(
-                            zone.type == ZoneType.RESTRICTED and zone.point_overlaps(centroid)
-                            for zone in zones
-                        )
                         in_pedestrian_lane = any(
                             zone.name == "pedestrian_lane" and zone.point_overlaps(centroid)
                             for zone in zones
                         )
-                        if in_restricted_zone and conf < PEDESTRIAN_RESTRICTED_CONFIDENCE:
-                            continue
-                        if in_pedestrian_lane and conf < PEDESTRIAN_LANE_CONFIDENCE:
+                        if (
+                            not in_pedestrian_lane
+                            or conf < PEDESTRIAN_LANE_CONFIDENCE
+                        ):
                             continue
 
                     # Camera-specific class filtering

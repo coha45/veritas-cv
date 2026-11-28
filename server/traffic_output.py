@@ -2,6 +2,7 @@
 
 import os
 import platform
+from pathlib import Path
 
 from Enums import TrafficState
 
@@ -16,16 +17,30 @@ def _enabled(value):
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _is_raspberry_pi():
+    if platform.system() != "Linux":
+        return False
+    try:
+        model = Path("/proc/device-tree/model").read_text(
+            encoding="utf-8", errors="ignore"
+        ).replace("\x00", "")
+    except OSError:
+        return False
+    return "raspberry pi" in model.lower()
+
+
 class TrafficOutput:
     """Drive a configured pair of GPIO outputs for each road checker.
 
-    The pair encodes RED=10 and GREEN=01. GPIO output is disabled by default.
+    The pair encodes RED=10 and GREEN=01. GPIO is enabled automatically on a
+    Raspberry Pi and remains opt-in on other systems.
     """
 
     def __init__(self, checkers):
         self.devices = {}
         self.states = {checker["id"]: TrafficState.RED for checker in checkers}
-        self.gpio_enabled = _enabled(os.getenv("VERITAS_GPIO", "0"))
+        default_enabled = "1" if _is_raspberry_pi() else "0"
+        self.gpio_enabled = _enabled(os.getenv("VERITAS_GPIO", default_enabled))
 
         if not self.gpio_enabled:
             print("[TRAFFIC] GPIO output disabled; using abstract road states only")

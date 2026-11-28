@@ -485,13 +485,16 @@ def detect_red_light_running(leanbot_id, leanbot_data_item):
 
 
 def detect_vehicle_collisions(leanbot_data, bboxes):
-    """Flag a moving Leanbot whose bounding box collides with another track."""
+    """Flag tracked Leanbots moving into each other at visual contact."""
     global previous_topdown_bboxes
     ids = [str(track_id) for track_id in bboxes if str(track_id) in leanbot_data]
     current_boxes = {track_id: bboxes[track_id] for track_id in ids}
 
     def center(box):
         return ((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
+
+    def box_diagonal(box):
+        return math.hypot(box[2] - box[0], box[3] - box[1])
 
     def overlap_ratio(first, second):
         ix1, iy1 = max(first[0], second[0]), max(first[1], second[1])
@@ -507,32 +510,52 @@ def detect_vehicle_collisions(leanbot_data, bboxes):
             first_box, second_box = current_boxes[first_id], current_boxes[second_id]
             previous_first = previous_topdown_bboxes.get(first_id)
             previous_second = previous_topdown_bboxes.get(second_id)
-            if not previous_first or not previous_second or overlap_ratio(first_box, second_box) < 0.1:
+            if previous_first is None or previous_second is None:
                 continue
 
             first_now, second_now = center(first_box), center(second_box)
             first_before, second_before = center(previous_first), center(previous_second)
             distance_now = math.dist(first_now, second_now)
             distance_before = math.dist(first_before, second_before)
-            if distance_now >= distance_before:
+            closing_distance = distance_before - distance_now
+            contact_distance = max(
+                2.0,
+                0.25 * (box_diagonal(first_box) + box_diagonal(second_box)),
+            )
+            has_contact = (
+                overlap_ratio(first_box, second_box) > 0
+                or distance_now <= contact_distance
+            )
+            if not has_contact or closing_distance < 0.5:
                 continue
 
             moving_into = []
             for track_id, now, before, other in (
-                (first_id, first_now, first_before, second_now),
-                (second_id, second_now, second_before, first_now),
+                (first_id, first_now, first_before, second_before),
+                (second_id, second_now, second_before, first_before),
             ):
-                speed = float(leanbot_data[track_id].get("speed") or 0)
                 movement = (now[0] - before[0], now[1] - before[1])
-                toward_other = (other[0] - now[0], other[1] - now[1])
-                if speed >= 8 and movement[0] * toward_other[0] + movement[1] * toward_other[1] > 0:
+                toward_other = (other[0] - before[0], other[1] - before[1])
+                moving_distance = math.hypot(*movement)
+                moving_toward = (
+                    movement[0] * toward_other[0]
+                    + movement[1] * toward_other[1]
+                ) > 0
+                if moving_distance >= 0.5 and moving_toward:
                     moving_into.append(track_id)
 
             for track_id in moving_into:
                 leanbot = Leanbot.from_dict(leanbot_data[track_id])
+                is_new_collision = ViolationType.VEHICLE_COLLISION.name not in leanbot.violations
                 leanbot.add_violation(ViolationType.VEHICLE_COLLISION.name)
                 leanbot_data[track_id] = leanbot.to_dict()
-                print(f"[VIOLATION] Leanbot {track_id} collided with another tracked Leanbot")
+                if is_new_collision:
+                    other_id = second_id if track_id == first_id else first_id
+                    print(
+                        f"[VIOLATION] Leanbot {track_id} collided with Leanbot {other_id} "
+                        f"(closing {closing_distance:.1f}px, overlap/contact detected)",
+                        flush=True,
+                    )
 
     previous_topdown_bboxes = current_boxes
     return leanbot_data

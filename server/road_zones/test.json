@@ -232,5 +232,23 @@
             82
         ],
         "zone_direction": null
+    },
+    {
+        "p1": [
+            239,
+            504
+        ],
+        "p2": [
+            397,
+            639
+        ],
+        "name": "camera",
+        "type": "RESTRICTED",
+        "color": [
+            255,
+            32,
+            82
+        ],
+        "zone_direction": null
     }
 ]

@@ -275,6 +275,22 @@ elif args.mode == "run":
                     cls = int(box.cls[0])
                     class_name = class_names[cls]
 
+                    # Ignore TOPDOWN Leanbots in the camera exclusion zone
+                    # below the intersection, and discard any prior state
+                    # so stale positions are not sent to the broker.
+                    if (
+                        camera_type == "TOPDOWN"
+                        and class_name == "Leanbot"
+                        and any(
+                            zone.name == "camera"
+                            and zone.point_overlaps(centroid)
+                            for zone in zones
+                        )
+                    ):
+                        if track_id is not None:
+                            leanbots.pop(track_id, None)
+                        continue
+
                     if camera_type == "TOPDOWN" and class_name == "Pedestrian":
                         in_restricted_zone = any(
                             zone.type == ZoneType.RESTRICTED and zone.point_overlaps(centroid)

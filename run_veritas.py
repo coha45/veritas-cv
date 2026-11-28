@@ -109,8 +109,9 @@ def main():
     if args.gpio:
         broker_environment.update({
             "VERITAS_GPIO": "1",
-            "VERITAS_GPIO_ACTIVE_HIGH": "0" if args.gpio_active_low else "1",
         })
+    if args.gpio_active_low:
+        broker_environment["VERITAS_GPIO_ACTIVE_HIGH"] = "0"
 
     topdown_model = project_path(args.topdown_model)
     foot_model = project_path(args.foot_model)

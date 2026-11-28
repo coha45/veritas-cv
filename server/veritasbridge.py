@@ -24,6 +24,7 @@ from aiortc import (
     VideoStreamTrack,
 )
 from database import append_approved_violations, get_plate_image, initialize, list_records, save_approved, update_plate
+import user_portal_database as user_portal_db
 
 
 # ==========================================
@@ -278,6 +279,7 @@ async def lifespan(app: FastAPI):
 
     broadcast_lock = asyncio.Lock()
     initialize()
+    user_portal_db.initialize()
     camera_frame_events.clear()
     camera_frame_events.update({camera_id: asyncio.Event() for camera_id in latest_camera_frames})
 
@@ -332,6 +334,104 @@ app.mount(
 @app.get("/api/database/leanbots")
 async def get_leanbot_records():
     return {"records": list_records()}
+
+
+def _user_portal_identity(request: Request):
+    authorization = request.headers.get("authorization", "")
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
+        raise HTTPException(status_code=401, detail="Sign in to continue.")
+    user = user_portal_db.authenticate(token.strip())
+    if user is None:
+        raise HTTPException(status_code=401, detail="Your session expired. Sign in again.")
+    return token.strip(), user
+
+
+async def _user_portal_json(request: Request):
+    try:
+        body = await request.json()
+    except Exception as error:
+        raise HTTPException(status_code=400, detail="Expected a JSON request.") from error
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Expected a JSON object.")
+    return body
+
+
+@app.post("/api/user-portal/auth/register")
+async def user_portal_register(request: Request):
+    body = await _user_portal_json(request)
+    try:
+        token, user = await asyncio.to_thread(
+            user_portal_db.register, body.get("email"), body.get("password")
+        )
+    except ValueError as error:
+        status_code = 409 if "already exists" in str(error) else 400
+        raise HTTPException(status_code=status_code, detail=str(error)) from error
+    return {"token": token, "user": user}
+
+
+@app.post("/api/user-portal/auth/login")
+async def user_portal_login(request: Request):
+    body = await _user_portal_json(request)
+    try:
+        token, user = await asyncio.to_thread(
+            user_portal_db.login, body.get("email"), body.get("password")
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=401, detail=str(error)) from error
+    return {"token": token, "user": user}
+
+
+@app.post("/api/user-portal/auth/logout")
+async def user_portal_logout(request: Request):
+    token, _ = _user_portal_identity(request)
+    await asyncio.to_thread(user_portal_db.logout, token)
+    return {"ok": True}
+
+
+@app.get("/api/user-portal/me")
+async def user_portal_me(request: Request):
+    _, user = _user_portal_identity(request)
+    return {"user": user}
+
+
+@app.get("/api/user-portal/me/vehicles")
+async def user_portal_vehicles(request: Request):
+    _, user = _user_portal_identity(request)
+    vehicles = await asyncio.to_thread(user_portal_db.list_vehicles, user["id"])
+    return {"vehicles": vehicles}
+
+
+@app.post("/api/user-portal/me/vehicles")
+async def user_portal_add_vehicle(request: Request):
+    _, user = _user_portal_identity(request)
+    body = await _user_portal_json(request)
+    try:
+        vehicle = await asyncio.to_thread(
+            user_portal_db.add_vehicle, user["id"], body.get("plate_number")
+        )
+    except ValueError as error:
+        status_code = 409 if "already registered" in str(error) else 400
+        raise HTTPException(status_code=status_code, detail=str(error)) from error
+    return {"vehicle": vehicle}
+
+
+@app.delete("/api/user-portal/me/vehicles/{vehicle_id}")
+async def user_portal_remove_vehicle(vehicle_id: str, request: Request):
+    _, user = _user_portal_identity(request)
+    removed = await asyncio.to_thread(
+        user_portal_db.remove_vehicle, user["id"], vehicle_id
+    )
+    if not removed:
+        raise HTTPException(status_code=404, detail="Registered vehicle not found.")
+    return {"ok": True}
+
+
+@app.get("/api/user-portal/me/records")
+async def user_portal_records(request: Request):
+    _, user = _user_portal_identity(request)
+    records = await asyncio.to_thread(user_portal_db.matching_records, user["id"])
+    return {"records": records}
 
 
 @app.get("/api/database/leanbots/{leanbot_id}/plate-image")

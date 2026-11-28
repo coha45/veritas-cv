@@ -1,11 +1,25 @@
 import { useEffect, useRef, useState } from 'react'
 
 const apiOrigin = `${window.location.protocol === 'https:' ? 'https:' : 'http:'}//${window.location.hostname || '127.0.0.1'}:8000`
+const defaultIceServers = [{ urls: 'stun:stun.l.google.com:19302' }]
+
+function getIceServers() {
+  const configured = import.meta.env.VITE_WEBRTC_ICE_SERVERS
+  if (!configured) return defaultIceServers
+
+  try {
+    const parsed = JSON.parse(configured)
+    return Array.isArray(parsed) ? parsed : defaultIceServers
+  } catch (error) {
+    console.error('[WEBRTC] Invalid VITE_WEBRTC_ICE_SERVERS JSON:', error)
+    return defaultIceServers
+  }
+}
 
 function waitForIce(pc) {
   if (pc.iceGatheringState === 'complete') return Promise.resolve()
   return new Promise(resolve => {
-    const timeout = window.setTimeout(done, 8000)
+    const timeout = window.setTimeout(done, 15000)
     function done() {
       window.clearTimeout(timeout)
       pc.removeEventListener('icegatheringstatechange', check)
@@ -23,19 +37,33 @@ const Camera = ({ cameraId }) => {
   const [status, setStatus] = useState('Connecting')
 
   useEffect(() => {
-    const pc = new RTCPeerConnection({ iceServers: [] })
+    const pc = new RTCPeerConnection({ iceServers: getIceServers() })
     const videoElement = videoRef.current
     let active = true
     pc.addTransceiver('video', { direction: 'recvonly' })
     pc.ontrack = event => {
       if (!active || !videoElement) return
-      videoElement.srcObject = event.streams[0]
-      setStatus('Receiving WebRTC video')
+      const stream = event.streams[0] || new MediaStream([event.track])
+      videoElement.srcObject = stream
+      setStatus('Connected; waiting for frames')
+      videoElement.play().catch(error => {
+        console.warn(`[WEBRTC] ${cameraId} video playback was blocked:`, error)
+      })
+    }
+    videoElement.onloadeddata = () => {
+      if (active) setStatus('Receiving WebRTC video')
     }
     pc.onconnectionstatechange = () => {
       if (!active) return
+      console.info(`[WEBRTC] ${cameraId} connection: ${pc.connectionState}`)
       if (pc.connectionState === 'failed') setStatus('WebRTC connection failed')
       else if (pc.connectionState === 'disconnected') setStatus('Video disconnected')
+      else if (pc.connectionState === 'connecting') setStatus('Connecting WebRTC media')
+    }
+    pc.oniceconnectionstatechange = () => {
+      if (!active) return
+      console.info(`[WEBRTC] ${cameraId} ICE: ${pc.iceConnectionState}`)
+      if (pc.iceConnectionState === 'failed') setStatus('ICE connection failed')
     }
 
     const connect = async () => {
@@ -60,7 +88,10 @@ const Camera = ({ cameraId }) => {
     return () => {
       active = false
       pc.close()
-      if (videoElement) videoElement.srcObject = null
+      if (videoElement) {
+        videoElement.srcObject = null
+        videoElement.onloadeddata = null
+      }
     }
   }, [cameraId])
 

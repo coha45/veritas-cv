@@ -23,7 +23,7 @@ from aiortc import (
     RTCSessionDescription,
     VideoStreamTrack,
 )
-from database import append_approved_violations, get_plate_image, initialize, list_records, save_approved, update_plate
+from database import get_plate_image, initialize, list_records, save_approved, update_plate
 import user_portal_database as user_portal_db
 
 
@@ -50,7 +50,6 @@ broadcast_lock = None
 latest_camera_frames = {"TOPDOWN": None, "FOOT": None}
 camera_frame_events = {}
 peer_connections = set()
-live_violation_signatures = {}
 
 
 def get_webrtc_configuration():
@@ -189,27 +188,6 @@ def zmq_listener(loop):
             if len(parts) == 1:
 
                 message = json.loads(parts[0])
-                if message.get("type") == "state_snapshot":
-                    live_leanbots = message.get("leanbots", [])
-                    changed_leanbots = []
-                    active_ids = set()
-                    if isinstance(live_leanbots, list):
-                        for bot in live_leanbots:
-                            if not isinstance(bot, dict) or bot.get("id") is None:
-                                continue
-                            leanbot_id = str(bot["id"])
-                            active_ids.add(leanbot_id)
-                            signature = json.dumps(bot.get("violations") or [], sort_keys=True)
-                            if live_violation_signatures.get(leanbot_id) != signature:
-                                live_violation_signatures[leanbot_id] = signature
-                                changed_leanbots.append(bot)
-                    for stale_id in set(live_violation_signatures) - active_ids:
-                        del live_violation_signatures[stale_id]
-                    if changed_leanbots:
-                        try:
-                            append_approved_violations(changed_leanbots)
-                        except Exception as error:
-                            print("[DATABASE] Could not append live violations:", repr(error))
                 future = asyncio.run_coroutine_threadsafe(
                     broadcast(message),
                     loop

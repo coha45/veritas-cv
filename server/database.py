@@ -38,21 +38,6 @@ def _read_capture(image_url):
         return None
 
 
-def _merge_violations(existing_json, incoming):
-    try:
-        merged = json.loads(existing_json or "[]")
-    except (TypeError, json.JSONDecodeError):
-        merged = []
-    if not isinstance(merged, list):
-        merged = []
-    if not isinstance(incoming, list):
-        incoming = []
-    for violation in incoming:
-        if violation not in merged:
-            merged.append(violation)
-    return merged
-
-
 def initialize():
     CAPTURE_DIR.mkdir(parents=True, exist_ok=True)
     with connect() as db:
@@ -105,28 +90,11 @@ def save_approved(bot):
     if image_blob is None:
         evidence_url = None
 
-    incoming_violations = bot.get("violations") or []
+    violations = bot.get("violations") or []
     with connect() as db:
-        # Serialize approvals for the same Leanbot so retries merge cleanly.
-        db.execute("BEGIN IMMEDIATE")
-        existing = db.execute(
-            "SELECT violations_json FROM leanbots WHERE id = ?",
-            (leanbot_id,),
-        ).fetchone()
-        violations = _merge_violations(
-            existing["violations_json"] if existing else "[]",
-            incoming_violations,
-        )
         db.execute("""INSERT INTO leanbots
             (id, plate, last_zone, approval, last_seen, evidence_url, violations_json, evidence_blob, evidence_mime)
-            VALUES (?, ?, ?, 'approved', ?, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET plate=COALESCE(excluded.plate, leanbots.plate), last_zone=excluded.last_zone,
-            approval='approved', last_seen=excluded.last_seen,
-            evidence_url=COALESCE(excluded.evidence_url, leanbots.evidence_url),
-            violations_json=excluded.violations_json,
-            evidence_blob=COALESCE(excluded.evidence_blob, leanbots.evidence_blob),
-            evidence_mime=COALESCE(excluded.evidence_mime, leanbots.evidence_mime),
-            updated_at=CURRENT_TIMESTAMP""",
+            VALUES (?, ?, ?, 'approved', ?, ?, ?, ?, ?)""",
             (leanbot_id, plate, zone,
              str(bot.get("last_seen") or datetime.now(timezone.utc).isoformat()),
              evidence_url, json.dumps(violations), image_blob,
@@ -151,41 +119,6 @@ def update_plate(leanbot_id, plate):
             (plate, str(leanbot_id)),
         )
         return cursor.rowcount > 0
-
-
-def append_approved_violations(leanbots):
-    """Append new violation types to approved, plate-identified Leanbots only."""
-    if not isinstance(leanbots, list):
-        return 0
-    changed = 0
-    with connect() as db:
-        db.execute("BEGIN IMMEDIATE")
-        for bot in leanbots:
-            if not isinstance(bot, dict):
-                continue
-            leanbot_id = str(bot.get("id") or "").strip()
-            incoming = bot.get("violations")
-            if not leanbot_id or not isinstance(incoming, list) or not incoming:
-                continue
-            existing = db.execute(
-                "SELECT violations_json FROM leanbots WHERE id = ? AND approval = 'approved' AND plate IS NOT NULL AND trim(plate) <> ''",
-                (leanbot_id,),
-            ).fetchone()
-            if existing is None:
-                continue
-            merged = _merge_violations(existing["violations_json"], incoming)
-            try:
-                previous = json.loads(existing["violations_json"] or "[]")
-            except (TypeError, json.JSONDecodeError):
-                previous = []
-            if merged == previous:
-                continue
-            db.execute(
-                "UPDATE leanbots SET violations_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                (json.dumps(merged), leanbot_id),
-            )
-            changed += 1
-    return changed
 
 
 def get_plate_image(leanbot_id):

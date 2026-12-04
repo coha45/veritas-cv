@@ -695,6 +695,7 @@ elif args.mode == "run":
                     "camera_type": "FOOT",
                     "frame": step,
                     "timestamp": time_elapsed,
+                    "frame_size": [int(frame.shape[1]), int(frame.shape[0])],
                     "leanbots": foot_leanbots,
                     "license_plates": license_plates
                 }

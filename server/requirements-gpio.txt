@@ -1,2 +1,2 @@
-# Optional dependency for Raspberry Pi traffic signal output.
+# Optional dependency for Raspberry Pi traffic signals and the FOOT camera gimbal.
 gpiozero==2.0.1.post3

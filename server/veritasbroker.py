@@ -3,12 +3,14 @@ import atexit
 import zmq
 import json
 import math
+import time
 import uuid
 
 from pathlib import Path
 
 from Enums import TrafficState, ZoneType, ViolationType
 from Leanbot import Leanbot
+from camera_gimbal import CameraGimbal
 from traffic_output import TrafficOutput
 
 
@@ -53,6 +55,15 @@ if TRAFFIC_CHECKERS and (
 ):
     raise ValueError("When configured, traffic_checkers.json must define two road checkers and optionally one pedestrian checker, each with at least one zone")
 
+GIMBAL_CONFIG_PATH = Path(__file__).resolve().parent / "camera_gimbal.json"
+try:
+    with GIMBAL_CONFIG_PATH.open("r", encoding="utf-8") as gimbal_config_file:
+        GIMBAL_CONFIG = json.load(gimbal_config_file)
+except FileNotFoundError:
+    GIMBAL_CONFIG = {"enabled": False}
+except json.JSONDecodeError as error:
+    raise ValueError(f"Invalid gimbal configuration in {GIMBAL_CONFIG_PATH}: {error}") from error
+
 
 # ==========================================
 # ZMQ
@@ -87,6 +98,7 @@ previous_topdown_bboxes = {}
 foot_observations = {
     "frame": None,
     "timestamp": None,
+    "frame_size": None,
     "leanbots": {},
     "license_plates": {}
 }
@@ -95,6 +107,12 @@ foot_observations = {
 license_plate_captures = {}
 
 traffic_output = TrafficOutput(TRAFFIC_CHECKERS)
+traffic_gpio_pins = [
+    int(pin)
+    for checker in TRAFFIC_CHECKERS
+    for pin in checker.get("gpio_pins", [])
+]
+camera_gimbal = CameraGimbal(GIMBAL_CONFIG, reserved_pins=traffic_gpio_pins)
 traffic_states = {
     checker_id: traffic_output.set_state(checker_id, TrafficState.RED)
     for checker_id in TRAFFIC_CHECKERS_BY_ID
@@ -102,6 +120,7 @@ traffic_states = {
 previous_zone_observations = {}
 topdown_snapshot_index = 0
 atexit.register(traffic_output.close)
+atexit.register(camera_gimbal.close)
 
 
 def publish_traffic_states():
@@ -247,6 +266,61 @@ def associate_foot_leanbots():
         )
 
     return matches
+
+
+def center_foot_camera_on_violation(matches):
+    """Keep one violating TOPDOWN Leanbot centered in the FOOT camera."""
+    if not camera_gimbal.enabled:
+        return
+
+    current_leanbots = foot_observations.get("leanbots", {})
+    frame_size = foot_observations.get("frame_size")
+    target_id = camera_gimbal.target_leanbot_id
+
+    # Continue following the same FOOT tracker while the camera moves. The
+    # calibrated TOPDOWN warp is not reliable once the FOOT camera pivots.
+    if target_id is not None:
+        canonical = leanbot_data.get(target_id, {})
+        if not canonical.get("violations"):
+            camera_gimbal.release_target()
+        else:
+            foot_id = camera_gimbal.target_foot_id
+            observation = current_leanbots.get(foot_id)
+            if observation is None:
+                # Reacquire this canonical bot if association still works.
+                match = matches.get(target_id)
+                if match is not None:
+                    foot_id = str(match.get("foot_track_id"))
+                    observation = current_leanbots.get(foot_id)
+                    if observation is not None:
+                        camera_gimbal.select_target(target_id, foot_id)
+
+            if observation is not None:
+                bbox = observation.get("bbox")
+                if bbox and len(bbox) == 4:
+                    camera_gimbal.select_target(target_id, foot_id)
+                    camera_gimbal.center_on(bbox, frame_size)
+                    return
+
+            if not camera_gimbal.target_is_lost():
+                return
+            camera_gimbal.release_target()
+
+    # Pick the closest matched offender when there is no active target.
+    for canonical_id, match in matches.items():
+        canonical = leanbot_data.get(str(canonical_id), {})
+        if not canonical.get("violations"):
+            continue
+
+        foot_id = str(match.get("foot_track_id"))
+        observation = current_leanbots.get(foot_id)
+        bbox = observation.get("bbox") if observation else None
+        if not bbox or len(bbox) != 4:
+            continue
+
+        camera_gimbal.select_target(canonical_id, foot_id)
+        camera_gimbal.center_on(bbox, frame_size)
+        return
 
 
 # ==========================================
@@ -693,6 +767,7 @@ def handle_foot(identity, payload):
     foot_observations = {
         "frame": incoming_data.get("frame"),
         "timestamp": incoming_data.get("timestamp"),
+        "frame_size": incoming_data.get("frame_size"),
         "leanbots": incoming_data.get("leanbots", {}),
         "license_plates": incoming_data.get(
             "license_plates", {}
@@ -708,6 +783,7 @@ def handle_foot(identity, payload):
 
     # Associate FOOT with canonical TOPDOWN IDs.
     matches = associate_foot_leanbots()
+    center_foot_camera_on_violation(matches)
 
     # Check overlap and save evidence.
     captured_plate_ids = process_plate_captures(
@@ -721,6 +797,7 @@ def handle_foot(identity, payload):
         "source": "FOOT",
         "frame": foot_observations["frame"],
         "timestamp": foot_observations["timestamp"],
+        "frame_size": foot_observations["frame_size"],
         "leanbots": foot_observations["leanbots"],
         "license_plates": foot_observations["license_plates"],
         "matches": matches,

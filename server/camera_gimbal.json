@@ -1,0 +1,16 @@
+{
+  "enabled": true,
+  "pan_pin": 18,
+  "tilt_pin": 23,
+  "min_angle": -45,
+  "max_angle": 45,
+  "pan_direction": 1,
+  "tilt_direction": 1,
+  "deadband": 0.05,
+  "gain_degrees": 18,
+  "max_step_degrees": 3,
+  "command_interval_seconds": 0.05,
+  "lost_target_timeout_seconds": 1.5,
+  "min_pulse_width": 0.0005,
+  "max_pulse_width": 0.0025
+}
